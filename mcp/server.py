@@ -5,9 +5,11 @@ import os
 import time
 import shlex
 import shutil
+import re
 
 # Base directory for adb-manager
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SAFE_LIB = shlex.quote(os.path.join(BASE_DIR, "lib", "adb_core.sh"))
 
 def run_adb_command(args):
     try:
@@ -22,7 +24,9 @@ def run_adb_command(args):
 
 def call_tool(name, arguments):
     if name == "adb_connect":
-        target = arguments.get("target", "localhost:5555")
+        target = str(arguments.get("target", "localhost:5555"))
+        if target.startswith("-"):
+            return [{"type": "text", "text": "Error: invalid target address"}]
         res = run_adb_command(["connect", target])
         return [{"type": "text", "text": f"STDOUT: {res.get('stdout')}\nSTDERR: {res.get('stderr')}"}]
     
@@ -55,7 +59,9 @@ def call_tool(name, arguments):
         return [{"type": "text", "text": res.get("stdout", "") or f"No {filter_type} packages found."}]
 
     elif name == "adb_app_info":
-        package = arguments.get("package")
+        package = str(arguments.get("package", ""))
+        if not re.match(r"^[a-zA-Z0-9_.]+$", package):
+            return [{"type": "text", "text": "Error: invalid package name"}]
         res = run_adb_command(["shell", "dumpsys", "package", package])
         # This output is huge, let's extract some key parts
         stdout = res.get("stdout", "")
@@ -83,47 +89,59 @@ def call_tool(name, arguments):
         return [{"type": "text", "text": f"Model: {model}\nAndroid Version: {version}\nBattery: {level}%"}]
 
     elif name == "adb_screenshot":
-        filename = arguments.get("filename", f"screenshot_{int(time.time())}.png")
-        remote_path = f"/sdcard/{filename}"
+        raw_name = os.path.basename(str(arguments.get("filename", f"screenshot_{int(time.time())}.png")))
+        safe_name = "".join(c if (c.isalnum() or c in "_.-") else "_" for c in raw_name) or "screenshot.png"
+        remote_path = f"/sdcard/{safe_name}"
         run_adb_command(["shell", "screencap", "-p", remote_path])
-        res = run_adb_command(["pull", remote_path, filename])
-        run_adb_command(["shell", "rm", remote_path])
+        res = run_adb_command(["pull", remote_path, safe_name])
+        run_adb_command(["shell", "rm", "-f", remote_path])
         if res.get("exit_code") == 0:
-            return [{"type": "text", "text": f"Screenshot saved to {filename}"}]
+            return [{"type": "text", "text": f"Screenshot saved to {safe_name}"}]
         else:
             return [{"type": "text", "text": f"Failed to pull screenshot: {res.get('stderr')}"}]
 
     elif name == "adb_keyevent":
-        keycode = arguments.get("keycode")
+        try:
+            keycode = int(arguments.get("keycode", 3))
+        except (ValueError, TypeError):
+            return [{"type": "text", "text": "Error: invalid keycode"}]
         res = run_adb_command(["shell", "input", "keyevent", str(keycode)])
         return [{"type": "text", "text": f"Sent keyevent {keycode}. STDOUT: {res.get('stdout')}"}]
 
     elif name == "adb_push":
-        local_path = arguments.get("local_path")
-        remote_path = arguments.get("remote_path", "/sdcard/")
+        local_path = str(arguments.get("local_path", ""))
+        remote_path = str(arguments.get("remote_path", "/sdcard/"))
+        if not local_path or local_path.startswith("-") or remote_path.startswith("-"):
+            return [{"type": "text", "text": "Error: invalid path argument"}]
         res = run_adb_command(["push", local_path, remote_path])
         return [{"type": "text", "text": f"STDOUT: {res.get('stdout')}\nSTDERR: {res.get('stderr')}"}]
 
     elif name == "adb_pull":
-        remote_path = arguments.get("remote_path")
-        local_path = arguments.get("local_path", ".")
+        remote_path = str(arguments.get("remote_path", ""))
+        local_path = str(arguments.get("local_path", "."))
+        if not remote_path or remote_path.startswith("-") or local_path.startswith("-"):
+            return [{"type": "text", "text": "Error: invalid path argument"}]
         res = run_adb_command(["pull", remote_path, local_path])
         return [{"type": "text", "text": f"STDOUT: {res.get('stdout')}\nSTDERR: {res.get('stderr')}"}]
 
     elif name == "adb_pair":
-        target = arguments.get("target")
-        code = arguments.get("code")
+        target = str(arguments.get("target", ""))
+        code = str(arguments.get("code", ""))
+        if not target or target.startswith("-") or not code or code.startswith("-"):
+            return [{"type": "text", "text": "Error: invalid pairing arguments"}]
         res = run_adb_command(["pair", target, code])
         return [{"type": "text", "text": f"STDOUT: {res.get('stdout')}\nSTDERR: {res.get('stderr')}"}]
 
     elif name == "adb_install":
-        local_path = arguments.get("local_path")
+        local_path = str(arguments.get("local_path", ""))
+        if not local_path or local_path.startswith("-"):
+            return [{"type": "text", "text": "Error: invalid local_path"}]
         res = run_adb_command(["install", local_path])
         return [{"type": "text", "text": f"STDOUT: {res.get('stdout')}\nSTDERR: {res.get('stderr')}"}]
 
     elif name == "adb_auto_connect":
         # Call the bash auto_connect function via a subshell
-        cmd = f"source {BASE_DIR}/lib/adb_core.sh && auto_connect"
+        cmd = f"source {SAFE_LIB} && auto_connect"
         # We need to mock dialog for the script to run without a TTY
         res = subprocess.run(["bash", "-c", f"dialog() {{ return 0; }}; export -f dialog; {cmd}"], capture_output=True, text=True)
         if res.returncode == 0:
@@ -134,7 +152,7 @@ def call_tool(name, arguments):
     elif name == "adb_full_auto_setup":
         # This will attempt auto_connect and then root-based setup if possible.
         # Manual pairing is NOT supported via MCP as it requires interactive TTY for dialog.
-        cmd = f"source {BASE_DIR}/lib/adb_core.sh && (auto_connect || (command -v su >/dev/null && enable_adb_wireless_root 5555 && sleep 1 && adb connect localhost:5555))"
+        cmd = f"source {SAFE_LIB} && (auto_connect || (command -v su >/dev/null && enable_adb_wireless_root 5555 && sleep 1 && adb connect localhost:5555))"
         res = subprocess.run(["bash", "-c", f"dialog() {{ return 0; }}; export -f dialog; {cmd}"], capture_output=True, text=True)
         if res.returncode == 0:
             return [{"type": "text", "text": "Automatic setup successful. Device connected."}]
@@ -148,7 +166,7 @@ def call_tool(name, arguments):
         return [{"type": "text", "text": "The 'Self-Connect Hack' requires interactive pairing. Please run the adb-manager TUI directly to use this feature."}]
 
     elif name == "adb_open_wireless_settings":
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && open_wireless_debug_settings"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && open_wireless_debug_settings"], capture_output=True, text=True)
         if res.returncode == 0:
             return [{"type": "text", "text": "Successfully opened Wireless Debugging settings. Please look for 'Pair device with pairing code' and provide the info."}]
         else:
@@ -156,32 +174,36 @@ def call_tool(name, arguments):
 
     elif name == "adb_trigger_pairing_flow":
         # Attempt to open settings and guide the user
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && open_pairing_dialog"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && open_pairing_dialog"], capture_output=True, text=True)
         return [{"type": "text", "text": "Wireless Debugging settings opened. \n\nTO COMPLETE PAIRING:\n1. Tap 'Pair device with pairing code'.\n2. Note the IP:Port and 6-digit Code.\n3. Send them to me (e.g., 'Pairing 192.168.1.10:45678 code 123456')."}]
 
     elif name == "adb_open_hotspot_settings":
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && open_hotspot_settings"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && open_hotspot_settings"], capture_output=True, text=True)
         if res.returncode == 0:
             return [{"type": "text", "text": "Successfully opened Hotspot settings."}]
         else:
             return [{"type": "text", "text": "Failed to open settings."}]
 
     elif name == "adb_open_wifi_direct_settings":
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && open_wifi_direct_settings"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && open_wifi_direct_settings"], capture_output=True, text=True)
         if res.returncode == 0:
             return [{"type": "text", "text": "Successfully opened WiFi Direct settings."}]
         else:
             return [{"type": "text", "text": "Failed to open settings."}]
 
     elif name == "adb_pair_and_connect":
-        target = shlex.quote(str(arguments.get("target", "")))
-        code = shlex.quote(str(arguments.get("code", "")))
-        cmd = f"source {shlex.quote(BASE_DIR + '/lib/adb_core.sh')} && pair_and_connect {target} {code}"
+        raw_target = str(arguments.get("target", "")).strip()
+        raw_code = str(arguments.get("code", "")).strip()
+        if not raw_target or raw_target.startswith("-") or not re.match(r"^[a-zA-Z0-9._:-]+$", raw_target) or not re.match(r"^[0-9]{6}$", raw_code):
+            return [{"type": "text", "text": "Error: invalid pairing target or 6-digit code"}]
+        target = shlex.quote(raw_target)
+        code = shlex.quote(raw_code)
+        cmd = f"source {SAFE_LIB} && pair_and_connect {target} {code}"
         res = subprocess.run(["bash", "-c", f"dialog() {{ return 0; }}; export -f dialog; {cmd}"], capture_output=True, text=True)
         return [{"type": "text", "text": f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}"}]
 
     elif name == "adb_check_wifi_status":
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && check_wifi_active"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && check_wifi_active"], capture_output=True, text=True)
         if res.returncode == 0:
             return [{"type": "text", "text": "WiFi/Hotspot is ACTIVE."}]
         else:
@@ -189,14 +211,16 @@ def call_tool(name, arguments):
 
     elif name == "adb_smart_orchestrator":
         mode = arguments.get("mode", "status")
-        arg1 = arguments.get("arg1", "")
-        arg2 = arguments.get("arg2", "")
+        arg1 = str(arguments.get("arg1", ""))
+        arg2 = str(arguments.get("arg2", ""))
+        if arg1.startswith("-") or arg2.startswith("-"):
+            return [{"type": "text", "text": "Error: invalid orchestrator arguments"}]
         cmd = [f"{BASE_DIR}/bin/smart-connect.sh", mode, arg1, arg2]
         res = subprocess.run(cmd, capture_output=True, text=True)
         return [{"type": "text", "text": f"STDOUT: {res.stdout}\nSTDERR: {res.stderr}"}]
 
     elif name == "adb_get_potential_ips":
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && get_wifi_ip"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && get_wifi_ip"], capture_output=True, text=True)
         ip = res.stdout.strip()
         ips = [ip] if ip and ip != "localhost" else []
         ips.append("127.0.0.1")
@@ -216,7 +240,7 @@ def call_tool(name, arguments):
         if offline:
             checks.append(f"⚠️  Warning: {len(offline)} device(s) are OFFLINE.")
         
-        res = subprocess.run(["bash", "-c", f"source {BASE_DIR}/lib/adb_core.sh && get_wifi_ip"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && get_wifi_ip"], capture_output=True, text=True)
         ip = res.stdout.strip()
         checks.append(f"Network IP: {ip or 'None (Offline)'}")
         
@@ -227,7 +251,7 @@ def call_tool(name, arguments):
         return [{"type": "text", "text": res.get("stdout", "").strip() or "No mDNS ADB services broadcast."}]
 
     elif name == "adb_unlock_phantom_limit":
-        res = subprocess.run(["bash", "-c", f"source {shlex.quote(BASE_DIR + '/lib/adb_core.sh')} && unlock_phantom_processes"], capture_output=True, text=True)
+        res = subprocess.run(["bash", "-c", f"source {SAFE_LIB} && unlock_phantom_processes"], capture_output=True, text=True)
         return [{"type": "text", "text": res.stdout.strip() or res.stderr.strip()}]
 
     elif name == "adb_doctor":
@@ -237,7 +261,7 @@ def call_tool(name, arguments):
         run_adb_command(["kill-server"])
         run_adb_command(["start-server"])
         results.append("Restarted ADB server.")
-        cmd = f"source {BASE_DIR}/lib/adb_core.sh && auto_connect"
+        cmd = f"source {SAFE_LIB} && auto_connect"
         res = subprocess.run(["bash", "-c", f"dialog() {{ return 0; }}; export -f dialog; {cmd}"], capture_output=True, text=True)
         if res.returncode == 0:
             results.append("Successfully reconnected to device.")
