@@ -16,8 +16,15 @@ fi
 source "$LIB_PATH"
 
 is_adb_active() {
-    adb devices 2>/dev/null | grep -qE "\tdevice$"
+    adb devices 2>/dev/null | grep -qE '[[:space:]]device$'
 }
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
+    echo "Usage: adb-activate [--unlock-phantom | --help]"
+    echo "  adb-activate                  — Auto-discover Wireless ADB via mDNS and connect in 1 click"
+    echo "  adb-activate --unlock-phantom — Disable Android 32-process limit without Root"
+    exit 0
+fi
 
 if [ "${1:-}" = "--unlock-phantom" ]; then
     if ! is_adb_active; then
@@ -64,5 +71,9 @@ fi
 
 # 3. Guide user if no active connection
 echo "⚠️  Manual pairing required (No active mDNS/Root connection found)."
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+    echo "   Non-interactive shell detected. Run '0g adb' in an interactive terminal to pair."
+    exit 1
+fi
 echo "   Starting automated pairing flow..."
 exec "$BASE_DIR/bin/adb-manager" --auto
