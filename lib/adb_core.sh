@@ -66,7 +66,9 @@ get_last_conn() {
 }
 
 save_conn() {
+    umask 077
     echo "$1" > "$LAST_CONN_FILE"
+    chmod 600 "$LAST_CONN_FILE" 2>/dev/null || true
 }
 
 clear_last_conn() {
@@ -87,15 +89,20 @@ discover_adb_mdns_pairing() {
     echo "$target"
 }
 
+is_target_online() {
+    adb devices 2>/dev/null | grep -qE '[[:space:]]device$'
+}
+
 auto_connect() {
     local last_conn
     last_conn=$(get_last_conn)
     if [ -n "$last_conn" ]; then
         ui_dialog --infobox "Attempting to reconnect to $last_conn..." 5 50
         RESULT=$(adb connect "$last_conn" 2>&1)
-        if echo "$RESULT" | grep -qE "connected to|already connected"; then
+        if echo "$RESULT" | grep -qE "connected to|already connected" && is_target_online; then
             return 0
         fi
+        adb disconnect "$last_conn" >/dev/null 2>&1 || true
     fi
 
     # 1. Try mDNS auto-discovery (instant on Android 11-15 Wireless Debugging)
@@ -103,14 +110,14 @@ auto_connect() {
     mdns_target=$(discover_adb_mdns_target)
     if [ -n "$mdns_target" ]; then
         ui_dialog --infobox "Discovered Wireless ADB via mDNS: $mdns_target..." 4 50
-        if adb connect "$mdns_target" 2>&1 | grep -qE "connected to|already connected"; then
+        if adb connect "$mdns_target" 2>&1 | grep -qE "connected to|already connected" && is_target_online; then
             save_conn "$mdns_target"
             return 0
         fi
     fi
 
     # 2. Try localhost:5555 (classic TCP ADB)
-    if (timeout 1 adb connect "localhost:5555" 2>&1 | grep -qE "connected to|already connected") 2>/dev/null; then
+    if (timeout 1 adb connect "localhost:5555" 2>&1 | grep -qE "connected to|already connected") 2>/dev/null && is_target_online; then
         save_conn "localhost:5555"
         return 0
     fi
@@ -251,6 +258,16 @@ pair_and_connect() {
         echo "Error: Missing pairing info or code."
         return 1
     fi
+    case "$pair_info" in
+        -*|*[!a-zA-Z0-9._:-]*)
+            echo "Error: Invalid pairing target '$pair_info'."
+            return 1
+            ;;
+    esac
+    if ! printf '%s' "$pair_code" | grep -qE '^[0-9]{6}$'; then
+        echo "Error: Invalid 6-digit pairing code."
+        return 1
+    fi
 
     echo "Pairing with $pair_info..."
     local pair_res
@@ -363,6 +380,10 @@ automate_virtual_wifi_setup() {
 
 enable_adb_wireless_root() {
     local port="${1:-5555}"
+    if ! printf '%s' "$port" | grep -qE '^[0-9]{1,5}$' || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        echo "Error: Invalid TCP port '$port'." >&2
+        return 1
+    fi
     if command -v su >/dev/null 2>&1; then
         su -c "setprop service.adb.tcp.port $port && stop adbd && start adbd"
         return $?
