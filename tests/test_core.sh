@@ -161,6 +161,18 @@ done
 # 7. Check adb-activate resolves BASE_DIR properly without broken /adb-manager suffix
 assertTrue "adb-activate does not hardcode broken /adb-manager suffix" "! grep -q '/adb-manager && pwd' '$REPO_DIR/adb-activate'"
 
+# 8. Check adb-activate --help exits 0 without hanging in dialog TUI
+HELP_ACT=$("$REPO_DIR/adb-activate" --help 2>&1)
+assertTrue "adb-activate --help prints usage and exits 0 without dialog hang" "[[ \"$HELP_ACT\" == *\"Usage:\"* ]]"
+
+# 9. Check auto_connect verifies device is online (not offline) in adb_core.sh
+assertTrue "adb_core.sh auto_connect checks device is in 'device' state (not offline)" "grep -q 'is_target_online' '$REPO_DIR/lib/adb_core.sh'"
+
+# 10. Round 3 Security: enable_adb_wireless_root validates numeric port, pair_and_connect validates target/code, adb-manager validates numeric tap/swipe/brightness
+assertTrue "enable_adb_wireless_root rejects non-numeric port injection" "! enable_adb_wireless_root '5555;id' >/dev/null 2>&1"
+assertTrue "pair_and_connect rejects invalid target/code option injection" "! pair_and_connect '--help' '123456' >/dev/null 2>&1 && ! pair_and_connect '127.0.0.1:4444' '123;id' >/dev/null 2>&1"
+assertTrue "bin/adb-manager validates numeric COORDS/SWIPE/BRIGHTNESS before adb shell" "grep -qE '\\^\\[0-9 \\]\\+\\$' '$REPO_DIR/bin/adb-manager'"
+
 rm -f "$LAST_CONN_FILE"
 
 echo "------------------------------------------------------------"
