@@ -159,11 +159,15 @@ show_interactive_menu() {
             7) adb shell input keyevent 25 ;;
             8)
                 COORDS=$(dialog --title "Tap Screen" --inputbox "Enter X Y coordinates:" 8 50 2>&1 >/dev/tty)
-                [ -n "$COORDS" ] && adb shell input tap $COORDS
+                if [ -n "$COORDS" ] && printf '%s' "$COORDS" | grep -qE '^[0-9 ]+$'; then
+                    adb shell input tap $COORDS
+                fi
                 ;;
             9)
                 SWIPE=$(dialog --title "Swipe Screen" --inputbox "Enter X1 Y1 X2 Y2:" 8 50 2>&1 >/dev/tty)
-                [ -n "$SWIPE" ] && adb shell input swipe $SWIPE
+                if [ -n "$SWIPE" ] && printf '%s' "$SWIPE" | grep -qE '^[0-9 ]+$'; then
+                    adb shell input swipe $SWIPE
+                fi
                 ;;
             10)
                 MEDIA_CHOICE=$(dialog --title "Media Controls" --menu "Choose:" 12 40 4 1 "Play/Pause" 2 "Next" 3 "Prev" 0 "Back" 2>&1 >/dev/tty)
@@ -186,7 +190,9 @@ show_interactive_menu() {
                 ;;
             12)
                 BRIGHTNESS=$(dialog --title "Brightness" --inputbox "Value (0-255):" 8 40 2>&1 >/dev/tty)
-                [ -n "$BRIGHTNESS" ] && adb shell settings put system screen_brightness "$BRIGHTNESS"
+                if [ -n "$BRIGHTNESS" ] && printf '%s' "$BRIGHTNESS" | grep -qE '^[0-9]+$'; then
+                    adb shell settings put system screen_brightness "$BRIGHTNESS"
+                fi
                 ;;
             0 | "") break ;;
         esac
